@@ -7,8 +7,7 @@
 3. Render reads [`render.yaml`](./render.yaml) at the repo root and provisions:
    - **`krikbuzz-db`**: Managed PostgreSQL 16 (free plan).
    - **`krikbuzz-live-api`**: Node web service (`rootDir: server`) with:
-     - **Build command**: `npm install && npx prisma generate && npm run build`
-     - **Pre-deploy command**: `npx prisma migrate deploy` (runs migrations automatically before each release starts)
+     - **Build command**: `npm install && npx prisma generate && npm run build && npx prisma migrate deploy` (runs migrations at the end of the build step before the service starts — Render's free tier does not support `preDeployCommand`; **caveat:** if a migration fails, the entire build fails rather than separating build vs. migration failure as on a paid plan)
      - **Start command**: `npm run start` (`node dist/index.js`)
      - **Health check**: `/api/health`
 4. When prompted by Render for the `sync: false` environment variables, set:
