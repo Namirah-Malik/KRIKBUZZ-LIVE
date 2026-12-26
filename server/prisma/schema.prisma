@@ -1,0 +1,130 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String        @id @default(uuid())
+  email              String        @unique
+  passwordHash       String
+  name               String
+  role               Role          @default(FAN)
+  createdAt          DateTime      @default(now())
+
+  predictions        Prediction[]
+  chatMessages       ChatMessage[]
+  leaderboardEntries Leaderboard[]
+}
+
+enum Role {
+  FAN
+  ADMIN
+}
+
+model Match {
+  id             String        @id // e.g. "demo" — NOT auto-generated, app assigns it
+  status         MatchStatus   @default(SCHEDULED)
+  teamA          String
+  teamB          String
+  oversLimit     Int           @default(20)
+  currentInnings Int           @default(1)
+  currentSeq     Int           @default(0) // atomic counter — the single source of ball ordering
+  createdAt      DateTime      @default(now())
+
+  balls          Ball[]
+  predictions    Prediction[]
+  chatMessages   ChatMessage[]
+  leaderboard    Leaderboard[]
+}
+
+enum MatchStatus {
+  SCHEDULED
+  LIVE
+  COMPLETED
+}
+
+model Ball {
+  id         String     @id @default(uuid())
+  matchId    String
+  match      Match      @relation(fields: [matchId], references: [id])
+  seq        Int
+  innings    Int
+  overNumber Int
+  ballInOver Int
+  batsman    String
+  bowler     String
+  runsBatter Int        @default(0)
+  extrasType ExtrasType @default(NONE)
+  extrasRuns Int        @default(0)
+  isLegal    Boolean
+  isWicket   Boolean    @default(false)
+  wicketType String?
+  commentary String? // nullable — filled asynchronously later, M5.1
+  createdAt  DateTime   @default(now())
+
+  @@unique([matchId, seq])
+}
+
+enum ExtrasType {
+  NONE
+  WIDE
+  NOBALL
+  BYE
+  LEGBYE
+}
+
+model Prediction {
+  id         String            @id @default(uuid())
+  matchId    String
+  match      Match             @relation(fields: [matchId], references: [id])
+  userId     String
+  user       User              @relation(fields: [userId], references: [id])
+  innings    Int
+  overNumber Int
+  bucket     Bucket
+  createdAt  DateTime          @default(now())
+
+  result     PredictionResult?
+
+  @@unique([matchId, userId, innings, overNumber])
+}
+
+enum Bucket {
+  ZERO_TO_FIVE // represents "0-5"
+  SIX_TO_TEN   // represents "6-10"
+  ELEVEN_PLUS  // represents "11+"
+}
+
+model PredictionResult {
+  predictionId String     @id
+  prediction   Prediction @relation(fields: [predictionId], references: [id])
+  actualBucket Bucket
+  points       Int
+  computedAt   DateTime   @default(now())
+}
+
+model Leaderboard {
+  matchId     String
+  match       Match    @relation(fields: [matchId], references: [id])
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+  totalPoints Int      @default(0)
+  updatedAt   DateTime @updatedAt
+
+  @@id([matchId, userId])
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid())
+  matchId   String
+  match     Match    @relation(fields: [matchId], references: [id])
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  text      String
+  blocked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
