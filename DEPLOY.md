@@ -17,11 +17,21 @@
    - `GROQ_API_KEY`: Your Groq API key (fallback).
    - (`DATABASE_URL`, `PORT`, `NODE_ENV=production`, and `JWT_EXPIRES_IN=7d` are wired automatically.)
 5. **One-time seed (run once after first deploy only — do NOT auto-run on every deploy):**
-   Open the `krikbuzz-live-api` **Shell** tab in Render (or run locally against the external `DATABASE_URL`) and execute:
-   ```bash
-   npx prisma db seed
+   Render's free tier does not include Shell or One-Off Jobs access, so the repository includes a **temporary** admin-only endpoint (`POST /api/admin/seed-demo-match`) to seed `"demo"` in production. **Delete this route immediately after one successful production use.**
+
+   Trigger it once with a valid `ADMIN` JWT:
+   ```powershell
+   # PowerShell
+   Invoke-RestMethod -Method Post `
+     -Uri "https://<your-render-service>.onrender.com/api/admin/seed-demo-match" `
+     -Headers @{ Authorization = "Bearer <YOUR_ADMIN_JWT>" }
    ```
-   This inserts the initial `"demo"` match row (`id: "demo"`). Running it only once ensures future redeploys never reset accumulated match data.
+   Or with `curl`:
+   ```bash
+   curl -X POST https://<your-render-service>.onrender.com/api/admin/seed-demo-match \
+     -H "Authorization: Bearer <YOUR_ADMIN_JWT>"
+   ```
+   (For local dev or if you have direct `DATABASE_URL` access, `npx prisma db seed` runs the same upsert.) Running it only once ensures future redeploys never reset accumulated match data.
 
 ## 2. Frontend on Vercel (or Netlify)
 

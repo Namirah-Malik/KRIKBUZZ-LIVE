@@ -1,22 +1,10 @@
-import { MatchStatus, PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@prisma/client";
+import { seedDemoMatch } from "../src/services/seedService";
 
 const prisma = new PrismaClient();
 
 async function main() {
-  const match = await prisma.match.upsert({
-    where: { id: "demo" },
-    update: {},
-    create: {
-      id: "demo",
-      status: MatchStatus.SCHEDULED,
-      teamA: "India",
-      teamB: "Australia",
-      oversLimit: 20,
-      currentInnings: 1,
-      currentSeq: 0,
-    },
-  });
-
+  const match = await seedDemoMatch(prisma);
   console.log("Seeded match:", match);
 }
 

@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import express from "express";
 import { requireAuth } from "./middleware/requireAuth";
 import { requireRole } from "./middleware/requireRole";
+import { adminRouter } from "./routes/admin";
 import { askRouter } from "./routes/ask";
 import { authRouter } from "./routes/auth";
 import { chatRouter } from "./routes/chat";
@@ -40,6 +41,7 @@ app.use("/api/matches", predictionsRouter);
 app.use("/api/matches", leaderboardRouter);
 app.use("/api/matches", chatRouter);
 app.use("/api/matches", askRouter);
+app.use("/api/admin", adminRouter);
 
 // Temporary test routes to validate requireAuth and requireRole middleware.
 // May be removed once real protected routes exist in later milestones.
