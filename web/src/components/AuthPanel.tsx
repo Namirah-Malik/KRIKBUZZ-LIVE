@@ -25,7 +25,11 @@ function mapValidationErrorToField(message: string): FieldErrors {
   return { form: message }
 }
 
-export function AuthPanel() {
+interface AuthPanelProps {
+  onClose?: () => void
+}
+
+export function AuthPanel({ onClose }: AuthPanelProps) {
   const { user, setAuth, logout } = useAuth()
   const [mode, setMode] = useState<AuthMode>('login')
   const [name, setName] = useState('')
@@ -145,19 +149,31 @@ export function AuthPanel() {
       aria-label="Authentication"
       className="w-full rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
     >
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold text-slate-900">
           {mode === 'login' ? 'Log In' : 'Sign Up'}
         </h2>
-        <button
-          type="button"
-          onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')}
-          className="text-xs font-medium text-blue-700 hover:underline"
-        >
-          {mode === 'login'
-            ? 'Need an account? Sign up'
-            : 'Already have an account? Log in'}
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')}
+            className="text-left text-xs font-medium text-blue-700 hover:underline"
+          >
+            {mode === 'login'
+              ? 'Need an account? Sign up'
+              : 'Already have an account? Log in'}
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              aria-label="Close modal"
+              onClick={onClose}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-lg font-semibold text-slate-500 transition-colors duration-150 hover:bg-slate-100 hover:text-slate-900"
+            >
+              ×
+            </button>
+          )}
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} noValidate className="space-y-3">
