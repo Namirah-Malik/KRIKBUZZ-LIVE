@@ -42,4 +42,64 @@ describe('InningsSummaryCard', () => {
       screen.getByText('Innings 63: India scored 145/4 in 20.0 overs.')
     ).toBeInTheDocument()
   })
+
+  it('gracefully renders nothing on initial load when summary returns 404', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'Innings summary not found' }),
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const { container } = render(
+      <InningsSummaryCard matchId="demo" currentInnings={64} />
+    )
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/matches/demo/innings/63/summary')
+    )
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('fetches and displays the new summary when currentInnings advances live', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          innings: 63,
+          summary: 'Innings 63: India scored 145/4 in 20.0 overs.',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          innings: 64,
+          summary: 'Innings 64: Australia scored 150/6 in 20.0 overs.',
+        }),
+      })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const { rerender } = render(
+      <InningsSummaryCard matchId="demo" currentInnings={64} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Innings 63 wrap-up')).toBeInTheDocument()
+    })
+
+    rerender(<InningsSummaryCard matchId="demo" currentInnings={65} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Innings 64 wrap-up')).toBeInTheDocument()
+    })
+    expect(
+      screen.getByText('Innings 64: Australia scored 150/6 in 20.0 overs.')
+    ).toBeInTheDocument()
+  })
 })

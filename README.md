@@ -18,8 +18,8 @@ Krikbuzz Live is a real-time cricket match companion where fans follow a live ba
 - **Backend:** Node.js, Express 4, TypeScript, `ws` (WebSocket server)
 - **Database & ORM:** PostgreSQL 16 (Docker locally, Render Managed Postgres in production), Prisma 6
 - **Auth & Validation:** `jsonwebtoken` (JWT), `bcryptjs`, `zod`
-- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4
-- **AI Providers:** Google Gemini (primary) with Groq (fallback) for chat moderation, ball commentary, and Ask the Match
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4 (custom SVG cricket-ball/live-pulse logo and favicon)
+- **AI Providers:** Google Gemini (primary) with Groq (fallback) for chat moderation, ball commentary, Ask the Match, and completed innings summaries
 - **Testing:** Jest + Supertest (backend), Vitest + React Testing Library + jsdom (frontend)
 
 ---
@@ -45,8 +45,11 @@ Krikbuzz Live is a real-time cricket match companion where fans follow a live ba
 - **Subscribe-then-backfill reconnect pattern:** In `wsServer.ts`, a connecting client is registered in the in-memory per-match subscriber `Set` *before* querying the database for `seq > since`. Any live balls broadcast while the backfill query is in flight are queued in the client's `buffer`, then flushed after the replay completes while de-duplicating by `lastSentSeq`. This closes the race window between DB query and subscription.
 - **Single-entry-point principle (`recordAndBroadcastBall()`):** Both the demo simulator loop and `POST /api/matches/:id/simulate` call `recordAndBroadcastBall()`. Because every ball flows through one function, sequence numbering, over-completion detection, prediction scoring, live WS broadcast, and async commentary generation cannot diverge.
 - **AI grounding & graceful degradation:**
-  - **Ask the Match (`POST /api/matches/:id/ask`):** Uses structured query functions in `matchQueryService.ts` (`getTopScorer`, `getTopWicketTaker`, `getCurrentScoreboard`, `getBatsmanRuns`, `getBowlerFigures`, `getLastOverSummary`, `getMatchBoundariesSummary`) exposed via tool-calling. The model is instructed to answer *only* from retrieved database facts; if no tool returns data or the AI provider fails, it returns an honest inability/unavailable message rather than guessing.
+  - **Ask the Match (`POST /api/matches/:id/ask`):** Uses structured query functions in `matchQueryService.ts` (`getTopScorer`, `getTopWicketTaker`, `getCurrentScoreboard`, `getWicketCount`, `getBatsmanRuns`, `getBowlerFigures`) exposed via tool-calling. An ungrounded-rejection guardrail discards any response made without calling a tool. Uses `GEMINI_API_KEY_ASK` (falling back to `GEMINI_API_KEY`) with `GROQ_API_KEY` (`llama-3.3-70b-versatile`) as fallback, returning an honest unavailable message if all providers fail.
+  - **Innings Summary (`GET /api/matches/:id/innings/:inningsNumber/summary`):** Automatically triggered when an innings ends (overs limit or 10 wickets) in `deliveryGenerator.ts`, using the same tool-grounded Gemini -> Groq chain and falling back to a deterministic template (`buildTemplateInningsSummary()`) if both AI providers fail. Persisted in `InningsSummary` and displayed unobtrusively on page load and live innings transitions via `InningsSummaryCard`.
   - **Chat moderation & commentary:** Moderation fails **open** (allows the message if the AI provider times out or errors) so AI outages never block fan chat. Ball commentary runs asynchronously *after* `recordBall()` commits and broadcasts, falling back to deterministic `templateCommentary()` if the AI call fails or exceeds its timeout.
+
+For a deeper architectural walkthrough, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ---
 
@@ -80,6 +83,7 @@ Default `server/.env.example` variables:
 - `PORT=4000`
 - `DATABASE_URL=postgresql://krikbuzz:krikbuzz@localhost:5432/krikbuzz`
 - `GEMINI_API_KEY=your_key_here` (optional for local dev; moderation fails open and commentary falls back to templates when unset)
+- `GEMINI_API_KEY_ASK=your_key_here` (optional; separates Ask the Match & innings summary quota from continuous commentary)
 - `GROQ_API_KEY=your_key_here` (optional fallback)
 - `JWT_SECRET=replace_with_a_long_random_string`
 - `JWT_EXPIRES_IN=7d`
@@ -122,7 +126,7 @@ cd server
 npm test
 ```
 
-Latest observed run (`jest`): **14 of 15 test suites passed (115 of 116 tests passed)**. The 1 failing test in `src/routes/matches.test.ts` was a `Unique constraint failed on (matchId, seq)` collision against pre-existing `demo` match rows in the local dev database.
+Latest observed run (`jest`): **15 of 16 test suites passed (125 of 126 tests passed)**. The 1 failing test in `src/routes/matches.test.ts` was a `Unique constraint failed on (matchId, seq)` collision against pre-existing `demo` match rows in the local dev database.
 
 ### Frontend (`web/`)
 
@@ -131,7 +135,7 @@ cd web
 npm test
 ```
 
-Latest observed run (`vitest run`): **11 of 11 test files passed (51 of 51 tests passed)**.
+Latest observed run (`vitest run`): **12 of 12 test files passed (55 of 55 tests passed)**.
 
 ### Production WebSocket Load Test (Manual, Real Production Only)
 
@@ -168,6 +172,7 @@ See [DEPLOY.md](./DEPLOY.md) for Render Blueprint (`render.yaml`), Vercel fronte
 | `GET` | `/api/matches/:id/leaderboard` | Public | Return ranked `{ leaderboard }` for the match |
 | `POST` | `/api/matches/:id/chat` | Auth | Post moderated chat message (rate-limited: 5 msgs / 10s per user) |
 | `POST` | `/api/matches/:id/ask` | Auth | Ask natural-language question grounded in DB match stats (`{ answer }`) |
+| `GET` | `/api/matches/:id/innings/:inningsNumber/summary` | Public | Return `{ summary, innings, createdAt }` for a completed innings (`404` if not yet available) |
 
 ### WebSocket Protocol
 

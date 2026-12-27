@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 interface InningsSummaryCardProps {
   matchId: string
@@ -14,8 +14,8 @@ function getApiBaseUrl(): string {
 
 /**
  * Unobtrusive wrap-up card for the most recently completed innings (`currentInnings - 1`).
- * Fetches only when `currentInnings` advances (> 1), with at most two light retries
- * if the async summary is still finishing right after an innings transition.
+ * Fetches once on initial page load when `currentInnings > 1`, and retries lightly
+ * (up to 3 attempts) when `currentInnings` advances live during the session.
  */
 export function InningsSummaryCard({
   matchId,
@@ -24,8 +24,13 @@ export function InningsSummaryCard({
   const completedInnings = currentInnings - 1
   const [summary, setSummary] = useState<string | null>(null)
   const [summaryInnings, setSummaryInnings] = useState<number | null>(null)
+  const prevInningsRef = useRef<number | null>(null)
 
   useEffect(() => {
+    const isLiveTransition =
+      prevInningsRef.current !== null && currentInnings > prevInningsRef.current
+    prevInningsRef.current = currentInnings
+
     if (completedInnings < 1) {
       setSummary(null)
       setSummaryInnings(null)
@@ -35,7 +40,7 @@ export function InningsSummaryCard({
     let cancelled = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     let attempts = 0
-    const maxAttempts = 3
+    const maxAttempts = isLiveTransition ? 3 : 1
 
     const fetchSummary = async () => {
       attempts += 1
