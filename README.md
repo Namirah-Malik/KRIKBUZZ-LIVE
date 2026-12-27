@@ -188,14 +188,3 @@ Connect to `/ws?matchId=<id>&since=<seq>` (defaults `since` to `0`). Server push
 - **No `bufferedAmount` slow-client eviction:** `ws.send()` is non-blocking so one slow socket does not stall other subscribers, though an indefinitely stalled client is not yet force-closed based on `ws.bufferedAmount`.
 
 ---
-
-## Walkthrough Q&A (Expected Architecture Questions)
-
-### 1. How does a reconnecting fan get missed balls?
-The client tracks the highest ball `seq` it has received and reconnects to `/ws?matchId=<id>&since=<lastSeq>`. On the server (`wsServer.ts`), the socket is **subscribed to the live in-memory match set first**, *before* querying Postgres for `Ball` rows with `seq > since`. Any live ball broadcast while the DB backfill query is running is buffered per-client, and once the replay rows are sent, the buffer is drained while deduplicating anything `<= lastSentSeq`. That subscribe-then-backfill ordering guarantees zero missed balls and zero duplicates across the reconnect boundary.
-
-### 2. How do you stop the AI from inventing stats?
-Ask the Match (`POST /api/matches/:id/ask`) never sends raw free-form match history or asks the LLM to compute stats from memory. Instead, the LLM is given a fixed set of structured database query functions in `matchQueryService.ts` (such as `getTopScorer`, `getTopWicketTaker`, `getCurrentScoreboard`, `getBatsmanRuns`, and `getBowlerFigures`) via tool-calling, and every fact in the answer must come from a tool result. If no tool provides the needed data or the AI provider fails/times out, the endpoint returns an explicit `"I'm unable to answer that right now"` / unavailable message rather than letting the model guess.
-
-### 3. What breaks first at 100,000 fans?
-First, a single Node process cannot hold 100,000 concurrent WebSocket connections on one event loop/socket limit, and our in-memory `subscribers` `Map` and in-memory chat `rateLimiter` would break as soon as you add a second server instance (a ball recorded on instance A wouldn't reach fans on instance B, and rate limits wouldn't be shared). Second, 100,000 reconnecting clients hitting `GET /api/matches/:id/balls` or `wsServer` backfill simultaneously would saturate Postgres read connections. Scaling to 100k fans requires horizontal WS gateway instances behind a load balancer, Redis pub/sub (or a message broker) for cross-instance fan-out and rate limiting, and read replicas / caching for ball-replay and scoreboard queries.
