@@ -97,7 +97,8 @@ export async function getTopWicketTaker(
 }
 
 export async function getCurrentScoreboard(
-  matchId: string
+  matchId: string,
+  innings?: number
 ): Promise<CurrentScoreboardResult | null> {
   const match = await prisma.match.findUnique({
     where: { id: matchId },
@@ -115,7 +116,8 @@ export async function getCurrentScoreboard(
     return null;
   }
 
-  const scoreboard = await computeScoreboard(match.id, match.currentInnings);
+  const targetInnings = innings ?? match.currentInnings;
+  const scoreboard = await computeScoreboard(match.id, targetInnings);
 
   return {
     matchId: match.id,
@@ -123,7 +125,7 @@ export async function getCurrentScoreboard(
     teamB: match.teamB,
     status: match.status,
     oversLimit: match.oversLimit,
-    currentInnings: match.currentInnings,
+    currentInnings: targetInnings,
     scoreboard,
   };
 }

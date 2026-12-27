@@ -35,10 +35,22 @@ model Match {
   currentSeq     Int           @default(0) // atomic counter — the single source of ball ordering
   createdAt      DateTime      @default(now())
 
-  balls          Ball[]
-  predictions    Prediction[]
-  chatMessages   ChatMessage[]
-  leaderboard    Leaderboard[]
+  balls            Ball[]
+  predictions      Prediction[]
+  chatMessages     ChatMessage[]
+  leaderboard      Leaderboard[]
+  inningsSummaries InningsSummary[]
+}
+
+model InningsSummary {
+  id        String   @id @default(uuid())
+  matchId   String
+  match     Match    @relation(fields: [matchId], references: [id])
+  innings   Int
+  summary   String
+  createdAt DateTime @default(now())
+
+  @@unique([matchId, innings])
 }
 
 enum MatchStatus {

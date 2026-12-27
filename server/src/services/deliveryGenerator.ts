@@ -1,6 +1,7 @@
 import type { Ball } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { recordAndBroadcastBall, type BallInput } from "./ballService";
+import { generateAndSaveInningsSummary } from "./inningsSummaryService";
 
 // Fictional rosters only (no real cricketers' names).
 const TEAM_A_ROSTER = [
@@ -177,11 +178,21 @@ export async function simulateNextBall(matchId: string): Promise<Ball> {
   }
 
   if (legalBallsBowled >= match.oversLimit * 6 || wickets >= 10) {
+    const completedInnings = innings;
     innings += 1;
     await prisma.match.update({
       where: { id: matchId },
       data: { currentInnings: innings },
     });
+    // Fire-and-forget summary generation for the completed innings; never blocks ball simulation.
+    void generateAndSaveInningsSummary(matchId, completedInnings).catch(
+      (err) => {
+        console.error(
+          `Failed to generate summary for innings ${completedInnings}:`,
+          err
+        );
+      }
+    );
     balls = [];
     legalBallsBowled = 0;
     wickets = 0;

@@ -88,3 +88,40 @@ matchesRouter.post(
     }
   }
 );
+
+matchesRouter.get("/:id/innings/:inningsNumber/summary", async (req, res) => {
+  const matchId = String(req.params.id);
+  const rawInnings = String(req.params.inningsNumber);
+
+  if (!/^[1-9]\d*$/.test(rawInnings)) {
+    res.status(400).json({ error: "Invalid innings number" });
+    return;
+  }
+  const inningsNumber = Number(rawInnings);
+
+  try {
+    const row = await prisma.inningsSummary.findUnique({
+      where: {
+        matchId_innings: {
+          matchId,
+          innings: inningsNumber,
+        },
+      },
+      select: {
+        summary: true,
+        innings: true,
+        createdAt: true,
+      },
+    });
+
+    if (!row) {
+      res.status(404).json({ error: "Innings summary not found" });
+      return;
+    }
+
+    res.status(200).json(row);
+  } catch (err) {
+    console.error("Error fetching innings summary:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});

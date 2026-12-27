@@ -4,6 +4,7 @@ import { AuthModal } from './components/AuthModal'
 import { BallFeed } from './components/BallFeed'
 import { ChatPanel } from './components/ChatPanel'
 import { CurrentPlayersStrip } from './components/CurrentPlayersStrip'
+import { InningsSummaryCard } from './components/InningsSummaryCard'
 import { Leaderboard } from './components/Leaderboard'
 import { MatchHeader } from './components/MatchHeader'
 import { PredictionPanel } from './components/PredictionPanel'
@@ -45,9 +46,22 @@ function MatchPage() {
       >
         <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 lg:max-w-7xl lg:px-6">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-xs font-extrabold text-white">
-              KL
-            </span>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 32 32"
+              fill="none"
+              className="h-7 w-7 shrink-0"
+            >
+              <rect width="32" height="32" rx="8" fill="#059669" />
+              <circle cx="16" cy="16" r="9.5" stroke="#FFFFFF" strokeWidth="2.2" />
+              <path
+                d="M8.5 18.5 L12.5 18.5 L14.5 12.5 L17.5 20.5 L19.5 15 L23.5 15"
+                stroke="#FFFFFF"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
             <span className="text-sm font-bold tracking-tight text-slate-900">
               Krikbuzz Live
             </span>
@@ -131,6 +145,10 @@ function MatchPage() {
                 />
                 <CurrentPlayersStrip
                   balls={balls}
+                  currentInnings={match.currentInnings}
+                />
+                <InningsSummaryCard
+                  matchId="demo"
                   currentInnings={match.currentInnings}
                 />
                 <div className="lg:hidden">

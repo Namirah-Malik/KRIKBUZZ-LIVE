@@ -273,10 +273,15 @@ const MATCH_QUERY_TOOL_DECLARATIONS = [
   {
     name: "getCurrentScoreboard",
     description:
-      "Get the current match scoreboard (teams, status, innings, totalRuns, wickets, oversDisplay, runRate).",
+      "Get the match scoreboard (teams, status, innings, totalRuns, wickets, oversDisplay, runRate) for the current innings or a specific innings.",
     parameters: {
       type: "OBJECT",
-      properties: {},
+      properties: {
+        innings: {
+          type: "INTEGER",
+          description: "Optional 1-indexed innings number.",
+        },
+      },
     },
   },
   {
@@ -341,7 +346,7 @@ async function executeMatchQueryTool(
     case "getTopWicketTaker":
       return getTopWicketTaker(matchId, innings);
     case "getCurrentScoreboard":
-      return getCurrentScoreboard(matchId);
+      return getCurrentScoreboard(matchId, innings);
     case "getWicketCount":
       return getWicketCount(matchId, innings);
     case "getBatsmanRuns":
@@ -411,8 +416,9 @@ const GROQ_MATCH_QUERY_TOOLS = MATCH_QUERY_TOOL_DECLARATIONS.map((decl) => ({
 
 async function answerWithGemini(
   matchId: string,
-  question: string,
-  apiKey: string
+  userPrompt: string,
+  apiKey: string,
+  systemPrompt: string = ASK_SYSTEM_PROMPT
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
@@ -421,7 +427,7 @@ async function answerWithGemini(
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent";
 
   const contents: GeminiContent[] = [
-    { role: "user", parts: [{ text: question }] },
+    { role: "user", parts: [{ text: userPrompt }] },
   ];
 
   let calledAnyTool = false;
@@ -436,7 +442,7 @@ async function answerWithGemini(
         },
         signal: controller.signal,
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: ASK_SYSTEM_PROMPT }] },
+          systemInstruction: { parts: [{ text: systemPrompt }] },
           contents,
           tools: [{ functionDeclarations: MATCH_QUERY_TOOL_DECLARATIONS }],
           toolConfig: { functionCallingConfig: { mode: "AUTO" } },
@@ -512,15 +518,16 @@ async function answerWithGemini(
 
 async function answerWithGroq(
   matchId: string,
-  question: string,
-  apiKey: string
+  userPrompt: string,
+  apiKey: string,
+  systemPrompt: string = ASK_SYSTEM_PROMPT
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
 
   const messages: GroqMessage[] = [
-    { role: "system", content: ASK_SYSTEM_PROMPT },
-    { role: "user", content: question },
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
   ];
 
   let calledAnyTool = false;
@@ -661,4 +668,64 @@ export async function answerMatchQuestion(
   }
 
   return UNABLE_TO_ANSWER_MESSAGE;
+}
+
+const INNINGS_SUMMARY_SYSTEM_PROMPT = [
+  "You are a match-stats assistant for a live cricket match.",
+  "You can ONLY answer using the provided tools.",
+  "Call getCurrentScoreboard, getTopScorer, and getTopWicketTaker for the specified innings before answering.",
+  "Summarize this completed innings in 2-3 sentences, highlighting the top performers, using ONLY the provided data.",
+  "Include only numbers and names that actually appeared in a tool result.",
+].join(" ");
+
+/**
+ * Generates a tool-grounded 2-3 sentence summary for a completed innings using
+ * Gemini (primary) or Groq (fallback), with the same ungrounded-rejection guardrail
+ * as `answerMatchQuestion`. Throws if all configured providers fail so the caller
+ * can fall back to a deterministic template summary.
+ */
+export async function generateGroundedInningsSummary(
+  matchId: string,
+  innings: number
+): Promise<string> {
+  const askKey = process.env.GEMINI_API_KEY_ASK;
+  const geminiKey = isConfiguredKey(askKey)
+    ? askKey
+    : process.env.GEMINI_API_KEY;
+  const groqKey = process.env.GROQ_API_KEY;
+  const prompt = `Summarize completed innings ${innings} for this match.`;
+
+  if (isConfiguredKey(geminiKey)) {
+    try {
+      return await answerWithGemini(
+        matchId,
+        prompt,
+        geminiKey,
+        INNINGS_SUMMARY_SYSTEM_PROMPT
+      );
+    } catch (err) {
+      console.error(
+        "Innings summary primary provider (Gemini) failed:",
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  if (isConfiguredKey(groqKey)) {
+    try {
+      return await answerWithGroq(
+        matchId,
+        prompt,
+        groqKey,
+        INNINGS_SUMMARY_SYSTEM_PROMPT
+      );
+    } catch (err) {
+      console.error(
+        "Innings summary fallback provider (Groq) failed:",
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  throw new Error("All AI providers failed or are unconfigured for innings summary");
 }
