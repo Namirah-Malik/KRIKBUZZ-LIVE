@@ -193,3 +193,9 @@ Connect to `/ws?matchId=<id>&since=<seq>` (defaults `since` to `0`). Server push
 - **No `bufferedAmount` slow-client eviction:** `ws.send()` is non-blocking so one slow socket does not stall other subscribers, though an indefinitely stalled client is not yet force-closed based on `ws.bufferedAmount`.
 
 ---
+
+## AI Usage
+
+- **Planning & Review:** Claude was used for architecture design, milestone specification, and code review.
+- **Implementation:** Antigravity (an AI coding agent) generated the backend, frontend, and test implementations from those specifications.
+- **Live Verification:** Key behaviors were personally verified end-to-end against live services, including killing and restarting the backend mid-match to verify WebSocket reconnect replay, testing AI chat moderation against the live Gemini API with real clean and abusive messages, and running the 50-client WebSocket load test (`server/scripts/loadTest.ts`) against the deployed Render production URL.

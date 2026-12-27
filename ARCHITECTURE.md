@@ -13,6 +13,7 @@ For setup, local execution, test commands, and deployment instructions, see [REA
 3. [WebSocket Reconnect & Subscribe-Then-Backfill Protocol](#3-websocket-reconnect--subscribe-then-backfill-protocol)
 4. [AI Grounding & Fallback Architecture](#4-ai-grounding--fallback-architecture)
 5. [Database Schema & Correctness Constraints](#5-database-schema--correctness-constraints)
+6. [Architectural Trade-offs](#6-architectural-trade-offs)
 
 ---
 
@@ -55,12 +56,15 @@ For setup, local execution, test commands, and deployment instructions, see [REA
   ┌──────────────────────┐         ┌───────────────────────────────────┐
   │    PostgreSQL 16     │         │        AI Providers               │
   │  - Match, Ball       │         │  - Google Gemini (primary)        │
-  │  - Prediction,       │         │    * GEMINI_API_KEY (mod/comm)    │
-  │    PredictionResult  │         │    * GEMINI_API_KEY_ASK (Ask/Sum) │
-  │  - Leaderboard       │         │  - Groq (fallback)                │
-  │  - ChatMessage       │         │    * llama-3.1-8b-instant (mod)   │
-  │  - InningsSummary    │         │    * llama-3.3-70b-versatile (QA) │
-  └──────────────────────┘         └───────────────────────────────────┘
+  │  - Prediction,       │         │    * GEMINI_API_KEY               │
+  │    PredictionResult  │         │      (moderation, commentary)     │
+  │  - Leaderboard       │         │    * GEMINI_API_KEY_ASK           │
+  │  - ChatMessage       │         │      (Ask the Match, Innings Sum) │
+  │  - InningsSummary    │         │  - Groq (fallback)                │
+  └──────────────────────┘         │    * llama-3.1-8b-instant (mod)   │
+                                   │    * llama-3.3-70b-versatile      │
+                                   │      (Ask the Match, Innings Sum) │
+                                   └───────────────────────────────────┘
 ```
 
 ---
@@ -140,3 +144,16 @@ Defined in `server/prisma/schema.prisma`:
 - **`ChatMessage`**: `id` (UUID PK), `matchId` -> `Match`, `userId` -> `User`, `text`, `blocked` (persisted for audit when flagged, never broadcast over WS), `createdAt`.
 - **`InningsSummary`**: `id` (UUID PK), `matchId` -> `Match`, `innings`, `summary`, `createdAt`.
   - **Key constraint**: `@@unique([matchId, innings])` — ensures idempotent summary storage per completed innings.
+
+---
+
+## 6. Architectural Trade-offs
+
+- **Single-process in-memory state vs. Redis:** Both the WebSocket `subscribers` map (`wsServer.ts`) and the chat sliding-window `rateLimiter.ts` (5 messages per 10 seconds per `userId`) live in Node process memory. This avoids operational overhead and network hops for the target single-instance scale (verified at 50 concurrent WebSocket clients), at the cost of requiring Redis pub/sub and a shared rate-limit store before scaling horizontally across multiple backend processes.
+- **Render + Vercel free tier vs. dedicated paid infrastructure:** Hosting the Node/Postgres backend on Render's free tier and the static React bundle on Vercel keeps the project zero-cost and reproducible via `render.yaml`. The trade-offs are Render's 15-minute inactivity spin-down (mitigated with an external UptimeRobot `/api/health` ping), running `prisma migrate deploy` inside `buildCommand` because free tier lacks `preDeployCommand`, and Render's 90-day free Postgres expiration.
+- **Continuous innings vs. hard 2-innings match termination:** `deliveryGenerator.ts` increments `Match.currentInnings` indefinitely (`3, 4, 5...`) whenever `oversLimit * 6` legal balls or `10` wickets are reached, rather than ending the `"demo"` match after 2 innings. This guarantees the live feed, predictions, and commentary remain active whenever an evaluator opens the app, at the cost of not modeling a finite match-end state.
+- **Ball replay (`since=<seq>`) vs. live-only fan chat:** Balls carry a monotonic `seq` and are replayed from Postgres on reconnect so scoreboards and ball feeds never lose state. Chat messages have no `seq` and no reconnect history replay—reconnecting clients only receive new unblocked messages broadcast while live—keeping the WebSocket protocol and DB queries focused on authoritative match state.
+- **AI fail-open vs. strict-grounding failure modes:** AI is never allowed to block core match functionality or fabricate statistics:
+  - **Chat moderation** fails *open* (`{ blocked: false }`) on timeout or provider error so an AI outage never silences fan chat.
+  - **Ball commentary** runs asynchronously after ball broadcast and falls back to deterministic `templateCommentary()` so deliveries are never delayed or missing text.
+  - **Ask the Match** and **Innings Summary** enforce tool-calling and reject ungrounded responses; on total AI failure, Ask the Match returns an explicit unavailable message (`UNABLE_TO_ANSWER_MESSAGE`) rather than guessing, while Innings Summary falls back to `buildTemplateInningsSummary()` built strictly from DB query results.
