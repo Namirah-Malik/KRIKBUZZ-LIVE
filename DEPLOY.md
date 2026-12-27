@@ -13,7 +13,8 @@
 4. When prompted by Render for the `sync: false` environment variables, set:
    - `CORS_ORIGIN`: Your deployed frontend origin (e.g. `https://krikbuzz-live.vercel.app`, or comma-separated `https://krikbuzz-live.vercel.app,http://localhost:5173` during testing).
    - `JWT_SECRET`: A long random secret string.
-   - `GEMINI_API_KEY`: Your Gemini API key.
+   - `GEMINI_API_KEY`: Your Gemini API key (used by chat moderation and continuous ball commentary).
+   - `GEMINI_API_KEY_ASK` *(optional)*: A separate Gemini API key dedicated to Ask the Match (`POST /api/matches/:id/ask`) so the continuously-running commentary generator does not exhaust its quota pool. Falls back to `GEMINI_API_KEY` if unset.
    - `GROQ_API_KEY`: Your Groq API key (fallback).
    - (`DATABASE_URL`, `PORT`, `NODE_ENV=production`, and `JWT_EXPIRES_IN=7d` are wired automatically.)
 5. **One-time seed (completed — temporary endpoint removed):**

@@ -372,26 +372,48 @@ interface GeminiContent {
   parts: GeminiPart[];
 }
 
-/**
- * Answers a natural-language question about a match using Gemini tool calling
- * grounded exclusively in structured DB queries (`matchQueryService`).
- *
- * Enforces:
- * - Single 8s total timeout across all tool-calling round-trips.
- * - Rejects ungrounded responses (if Gemini answers without calling any tool).
- * - Never falls back to ungrounded guessing; returns `UNABLE_TO_ANSWER_MESSAGE`
- *   on any AI failure, timeout, or ungrounded response.
- */
-export async function answerMatchQuestion(
-  matchId: string,
-  question: string
-): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!isConfiguredKey(apiKey)) {
-    console.error("Ask the Match failed: GEMINI_API_KEY is not configured");
-    return UNABLE_TO_ANSWER_MESSAGE;
-  }
+interface GroqToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
 
+type GroqMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: GroqToolCall[] }
+  | { role: "tool"; tool_call_id: string; name: string; content: string };
+
+const GROQ_MATCH_QUERY_TOOLS = MATCH_QUERY_TOOL_DECLARATIONS.map((decl) => ({
+  type: "function" as const,
+  function: {
+    name: decl.name,
+    description: decl.description,
+    parameters: {
+      type: "object",
+      properties: Object.fromEntries(
+        Object.entries(decl.parameters.properties).map(([k, v]) => [
+          k,
+          {
+            type: v.type.toLowerCase(),
+            description: v.description,
+          },
+        ])
+      ),
+      ...("required" in decl.parameters
+        ? { required: decl.parameters.required }
+        : {}),
+    },
+  },
+}));
+
+async function answerWithGemini(
+  matchId: string,
+  question: string,
+  apiKey: string
+): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
 
@@ -466,10 +488,9 @@ export async function answerMatchQuestion(
       }
 
       if (!calledAnyTool) {
-        console.warn(
-          "Ask the Match: Gemini attempted to answer without calling any tool; rejecting ungrounded response."
+        throw new Error(
+          "Gemini attempted to answer without calling any tool; rejecting ungrounded response"
         );
-        return UNABLE_TO_ANSWER_MESSAGE;
       }
 
       const answerText = parts
@@ -477,18 +498,167 @@ export async function answerMatchQuestion(
         .join("")
         .trim();
 
-      return answerText || UNABLE_TO_ANSWER_MESSAGE;
+      if (!answerText) {
+        throw new Error("Gemini returned an empty answer");
+      }
+      return answerText;
     }
 
-    console.warn("Ask the Match: exceeded maximum tool-calling rounds");
-    return UNABLE_TO_ANSWER_MESSAGE;
-  } catch (err) {
-    console.error(
-      "Ask the Match failed:",
-      err instanceof Error ? err.message : err
-    );
-    return UNABLE_TO_ANSWER_MESSAGE;
+    throw new Error("Gemini exceeded maximum tool-calling rounds");
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function answerWithGroq(
+  matchId: string,
+  question: string,
+  apiKey: string
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
+
+  const messages: GroqMessage[] = [
+    { role: "system", content: ASK_SYSTEM_PROMPT },
+    { role: "user", content: question },
+  ];
+
+  let calledAnyTool = false;
+
+  try {
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          temperature: 0,
+          messages,
+          tools: GROQ_MATCH_QUERY_TOOLS,
+          tool_choice: "auto",
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error(`Groq HTTP ${res.status}`);
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{
+          message?: {
+            role?: string;
+            content?: string | null;
+            tool_calls?: GroqToolCall[];
+          };
+        }>;
+      };
+      const assistantMessage = data.choices?.[0]?.message;
+      const toolCalls = assistantMessage?.tool_calls ?? [];
+
+      if (toolCalls.length > 0) {
+        calledAnyTool = true;
+        messages.push({
+          role: "assistant",
+          content: assistantMessage?.content ?? null,
+          tool_calls: toolCalls,
+        });
+
+        for (const call of toolCalls) {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            parsedArgs = JSON.parse(call.function.arguments || "{}") as Record<
+              string,
+              unknown
+            >;
+          } catch {
+            parsedArgs = {};
+          }
+          const result = await executeMatchQueryTool(
+            matchId,
+            call.function.name,
+            parsedArgs
+          );
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            name: call.function.name,
+            content: JSON.stringify(result),
+          });
+        }
+        continue;
+      }
+
+      if (!calledAnyTool) {
+        throw new Error(
+          "Groq attempted to answer without calling any tool; rejecting ungrounded response"
+        );
+      }
+
+      const answerText = (assistantMessage?.content ?? "").trim();
+      if (!answerText) {
+        throw new Error("Groq returned an empty answer");
+      }
+      return answerText;
+    }
+
+    throw new Error("Groq exceeded maximum tool-calling rounds");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Answers a natural-language question about a match using Gemini (primary)
+ * or Groq (fallback) tool calling grounded exclusively in structured DB queries
+ * (`matchQueryService`).
+ *
+ * Enforces:
+ * - Single 8s total timeout per provider across all tool-calling round-trips.
+ * - Rejects ungrounded responses (if the model answers without calling any tool).
+ * - Never falls back to ungrounded guessing; returns `UNABLE_TO_ANSWER_MESSAGE`
+ *   if all configured providers fail, time out, or produce ungrounded responses.
+ */
+export async function answerMatchQuestion(
+  matchId: string,
+  question: string
+): Promise<string> {
+  const askKey = process.env.GEMINI_API_KEY_ASK;
+  const geminiKey = isConfiguredKey(askKey)
+    ? askKey
+    : process.env.GEMINI_API_KEY;
+  const groqKey = process.env.GROQ_API_KEY;
+
+  if (isConfiguredKey(geminiKey)) {
+    try {
+      return await answerWithGemini(matchId, question, geminiKey);
+    } catch (err) {
+      console.error(
+        "Ask the Match primary provider (Gemini) failed:",
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  if (isConfiguredKey(groqKey)) {
+    try {
+      return await answerWithGroq(matchId, question, groqKey);
+    } catch (err) {
+      console.error(
+        "Ask the Match fallback provider (Groq) failed:",
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  if (!isConfiguredKey(geminiKey) && !isConfiguredKey(groqKey)) {
+    console.error(
+      "Ask the Match failed: neither GEMINI_API_KEY_ASK, GEMINI_API_KEY, nor GROQ_API_KEY is configured"
+    );
+  }
+
+  return UNABLE_TO_ANSWER_MESSAGE;
 }

@@ -1,12 +1,18 @@
-import { generateCommentary, moderateText } from "./aiProvider";
+import {
+  answerMatchQuestion,
+  generateCommentary,
+  moderateText,
+} from "./aiProvider";
 
 describe("aiProvider.moderateText", () => {
   const originalFetch = globalThis.fetch;
   const originalGeminiKey = process.env.GEMINI_API_KEY;
+  const originalGeminiAskKey = process.env.GEMINI_API_KEY_ASK;
   const originalGroqKey = process.env.GROQ_API_KEY;
 
   beforeEach(() => {
     process.env.GEMINI_API_KEY = "mock-gemini-key";
+    delete process.env.GEMINI_API_KEY_ASK;
     delete process.env.GROQ_API_KEY;
     jest.restoreAllMocks();
   });
@@ -17,6 +23,11 @@ describe("aiProvider.moderateText", () => {
       delete process.env.GEMINI_API_KEY;
     } else {
       process.env.GEMINI_API_KEY = originalGeminiKey;
+    }
+    if (originalGeminiAskKey === undefined) {
+      delete process.env.GEMINI_API_KEY_ASK;
+    } else {
+      process.env.GEMINI_API_KEY_ASK = originalGeminiAskKey;
     }
     if (originalGroqKey === undefined) {
       delete process.env.GROQ_API_KEY;
@@ -176,5 +187,210 @@ describe("aiProvider.moderateText", () => {
         commentary: null,
       })
     ).rejects.toThrow("The operation was aborted");
+  });
+
+  it("8. answerMatchQuestion() uses GEMINI_API_KEY_ASK when configured", async () => {
+    process.env.GEMINI_API_KEY = "shared-commentary-key";
+    process.env.GEMINI_API_KEY_ASK = "dedicated-ask-key";
+
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ functionCall: { name: "getWicketCount", args: {} } }],
+              },
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ text: "2 wickets have fallen." }],
+              },
+            },
+          ],
+        }),
+      });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const answer = await answerMatchQuestion("nonexistent-match", "How many wickets?");
+    expect(answer).toBe("2 wickets have fallen.");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      expect(call[1]?.headers?.["x-goog-api-key"]).toBe("dedicated-ask-key");
+    }
+  });
+
+  it("9. answerMatchQuestion() falls back to GEMINI_API_KEY when GEMINI_API_KEY_ASK is unset", async () => {
+    process.env.GEMINI_API_KEY = "fallback-gemini-key";
+    delete process.env.GEMINI_API_KEY_ASK;
+
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ functionCall: { name: "getWicketCount", args: {} } }],
+              },
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ text: "0 wickets so far." }],
+              },
+            },
+          ],
+        }),
+      });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const answer = await answerMatchQuestion("nonexistent-match", "How many wickets?");
+    expect(answer).toBe("0 wickets so far.");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      expect(call[1]?.headers?.["x-goog-api-key"]).toBe("fallback-gemini-key");
+    }
+  });
+
+  it("10. answerMatchQuestion() falls back to Groq tool calling when Gemini fails (e.g. 429 quota)", async () => {
+    process.env.GEMINI_API_KEY = "exhausted-gemini-key";
+    process.env.GROQ_API_KEY = "mock-groq-key";
+    jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const fetchMock = jest
+      .fn()
+      // 1st call: Gemini returns 429 quota exceeded
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+      })
+      // 2nd call: Groq responds with a tool call
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_groq_1",
+                    type: "function",
+                    function: {
+                      name: "getWicketCount",
+                      arguments: "{}",
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      })
+      // 3rd call: Groq produces final grounded answer after tool result
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "Groq fallback: 0 wickets have fallen.",
+              },
+            },
+          ],
+        }),
+      });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const answer = await answerMatchQuestion("nonexistent-match", "How many wickets?");
+    expect(answer).toBe("Groq fallback: 0 wickets have fallen.");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[0][0]).toContain("generativelanguage.googleapis.com");
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "https://api.groq.com/openai/v1/chat/completions"
+    );
+    expect(fetchMock.mock.calls[1][1]?.headers?.Authorization).toBe(
+      "Bearer mock-groq-key"
+    );
+    const groqFollowupBody = JSON.parse(fetchMock.mock.calls[2][1]?.body as string);
+    expect(groqFollowupBody.messages.some((m: { role: string }) => m.role === "tool")).toBe(
+      true
+    );
+  });
+
+  it("11. answerMatchQuestion() works with GROQ_API_KEY alone when Gemini keys are unset", async () => {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY_ASK;
+    process.env.GROQ_API_KEY = "only-groq-key";
+
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_groq_2",
+                    type: "function",
+                    function: {
+                      name: "getWicketCount",
+                      arguments: "{}",
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "Groq only: 0 wickets.",
+              },
+            },
+          ],
+        }),
+      });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const answer = await answerMatchQuestion("nonexistent-match", "How many wickets?");
+    expect(answer).toBe("Groq only: 0 wickets.");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "https://api.groq.com/openai/v1/chat/completions"
+    );
   });
 });
